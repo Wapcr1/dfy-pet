@@ -72,6 +72,7 @@
       <span class="pill">最高分 <b id="bestScore">0</b></span>
       <span class="pill">最长存活 <b id="bestTime">0s</b></span>
       <span class="toggles">
+        <button id="pauseBtn" title="暂停（P）">⏸ 暂停</button>
         <button id="bgmBtn" class="on" title="背景音乐">🎵 音乐</button>
         <button id="sfxBtn" class="on" title="音效">🔔 音效</button>
       </span>
@@ -107,6 +108,14 @@
     <p>我是大肥鱼，饿了。<br>答对高等数学选择题就能给我加饭，<br>答错扣 2 格血，60 秒不答也扣 1 格。</p>
     <p class="muted">10 格血 · 归零我就饿死了</p>
     <button class="bigbtn" id="startBtn">开始干饭</button>
+  </div>
+</div>
+
+<div class="overlay" id="pauseOv">
+  <div class="panel">
+    <h1>暂停中…</h1>
+    <p>大肥鱼先歇会儿，题和血都停着。</p>
+    <button class="bigbtn" id="resumeBtn">继续</button>
   </div>
 </div>
 
@@ -158,6 +167,7 @@
   let hp = HP_MAX, score = 0, streak = 0, alive = false, started = false;
   let order = [], qi = 0, answered = false;
   let startTime = 0, aliveTimer = null, qTimer = null, qDeadline = 0;
+  let paused = false, pauseRemain = 0, pauseAt = 0;
   let bestScore = +(localStorage.getItem('dfypet_best_score') || 0);
   let bestTime = +(localStorage.getItem('dfypet_best_time') || 0);
 
@@ -167,6 +177,7 @@
     pet = $('pet'), say = $('say'), qprogress = $('qprogress'), qstreak = $('qstreak'),
     qtext = $('qtext'), opts = $('opts'), exp = $('exp'), nextBtn = $('nextBtn'),
     timerFill = $('timerFill'), startOv = $('startOv'), deadOv = $('deadOv'),
+    pauseOv = $('pauseOv'), pauseBtn = $('pauseBtn'),
     deadSay = $('deadSay'), deadStats = $('deadStats');
 
   bestScoreEl.textContent = bestScore;
@@ -214,8 +225,8 @@
       const scale = [523, 587, 659, 784, 880];
       const idx = step % MEL.length;
       const v = MEL[idx];
-      if (v) tone(v, .16, 'square', .022);
-      if (BASS[idx]) tone(BASS[idx], .28, 'triangle', .035);
+      if (v) tone(v, .16, 'square', .048);
+      if (BASS[idx]) tone(BASS[idx], .28, 'triangle', .07);
       step++;
       const next = ctx ? ctx.currentTime : 0;
       bgmTimer = setTimeout(bgmLoop, 235);
@@ -271,26 +282,76 @@
   }
 
   // ================= 游戏流程 =================
+  function startAliveTimer() {
+    if (aliveTimer) clearInterval(aliveTimer);
+    aliveTimer = setInterval(() => {
+      if (!alive || paused) return;
+      aliveEl.textContent = (((Date.now() - startTime) / 1000) | 0) + 's';
+    }, 1000);
+  }
+
+  function startQTimer() {
+    if (qTimer) clearInterval(qTimer);
+    qTimer = setInterval(() => {
+      if (!alive || paused || answered) return;
+      const left = qDeadline - Date.now();
+      timerFill.style.width = (Math.max(0, left) / TIMEOUT_MS * 100) + '%';
+      if (left <= 0) {
+        clearInterval(qTimer);
+        timeoutQuestion();
+      }
+    }, 100);
+  }
+
   function newGame() {
     hp = HP_MAX; score = 0; streak = 0; qi = 0; answered = false;
-    alive = true; started = true;
+    alive = true; started = true; paused = false;
     order = shuffle([...Array(QUESTIONS.length).keys()]);
     startTime = Date.now();
     deadOv.classList.remove('show');
     startOv.classList.remove('show');
+    pauseOv.classList.remove('show');
+    pauseBtn.textContent = '⏸ 暂停';
     renderStatus();
     pet.classList.remove('dead');
     sayLine(CHEER[0]);
     Sound.unlock(); Sound.startBgm();
-    if (aliveTimer) clearInterval(aliveTimer);
-    aliveTimer = setInterval(() => {
-      if (!alive) return;
-      const t = ((Date.now() - startTime) / 1000) | 0;
-      aliveEl.textContent = t + 's';
-    }, 1000);
+    startAliveTimer();
     aliveEl.textContent = '0s';
     nextQuestion();
   }
+
+  function pauseGame() {
+    if (!alive || !started || paused) return;
+    paused = true;
+    pauseAt = Date.now();
+    pauseRemain = Math.max(0, qDeadline - pauseAt);
+    clearInterval(qTimer); qTimer = null;
+    clearInterval(aliveTimer); aliveTimer = null;
+    Sound.stopBgm();
+    pauseOv.classList.add('show');
+    pauseBtn.textContent = '▶ 继续';
+  }
+
+  function resumeGame() {
+    if (!paused || !alive) return;
+    paused = false;
+    startTime += Date.now() - pauseAt;
+    qDeadline = Date.now() + pauseRemain;
+    pauseOv.classList.remove('show');
+    pauseBtn.textContent = '⏸ 暂停';
+    startAliveTimer();
+    if (!answered) startQTimer();
+    if (Sound.music) Sound.startBgm();
+    Sound.unlock();
+  }
+
+  pauseBtn.addEventListener('click', () => { paused ? resumeGame() : pauseGame(); });
+  $('resumeBtn').addEventListener('click', resumeGame);
+  window.addEventListener('keydown', e => {
+    if (e.key === 'p' || e.key === 'P') { paused ? resumeGame() : pauseGame(); }
+    if (e.key === 'Escape' && paused) resumeGame();
+  });
 
   function nextQuestion() {
     if (!alive) return;
@@ -315,17 +376,7 @@
     });
     qDeadline = Date.now() + TIMEOUT_MS;
     timerFill.style.width = '100%';
-    if (qTimer) clearInterval(qTimer);
-    qTimer = setInterval(() => {
-      if (!alive || answered) return;
-      const left = qDeadline - Date.now();
-      const pct = Math.max(0, left) / TIMEOUT_MS * 100;
-      timerFill.style.width = pct + '%';
-      if (left <= 0) {
-        clearInterval(qTimer);
-        timeoutQuestion();
-      }
-    }, 100);
+    startQTimer();
   }
 
   function lockOptions() {
@@ -336,7 +387,7 @@
   }
 
   function answer(idx, btn) {
-    if (!alive || answered) return;
+    if (!alive || answered || paused) return;
     answered = true;
     clearInterval(qTimer);
     const q = QUESTIONS[order[qi]];
@@ -395,6 +446,9 @@
   function die() {
     if (!alive) return;
     alive = false;
+    paused = false;
+    pauseOv.classList.remove('show');
+    pauseBtn.textContent = '⏸ 暂停';
     clearInterval(aliveTimer);
     clearInterval(qTimer);
     Sound.stopBgm();
